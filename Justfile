@@ -56,6 +56,7 @@ verify-fsdk-metadata:
 validate:
     just verify-rootless-usb
     just verify-entrypoint-validation
+    just verify-promote-context-mapping
     just verify-fsdk-metadata
     python3 tests/snap-parity-matrix.py
     just bst show --deps all oci/ghostscript-printer-app.bst
@@ -204,3 +205,6 @@ sbom:
                 --deps all \
                 --output /src/ghostscript-printer-app.spdx.json
         '
+
+verify-promote-context-mapping:
+    python3 tests/promote-context-mapping.py
