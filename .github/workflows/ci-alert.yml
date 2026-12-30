@@ -135,6 +135,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       (github.event.workflow_run.conclusion == 'failure' ||
        github.event.workflow_run.conclusion == 'timed_out' ||
+       github.event.workflow_run.conclusion == 'cancelled' ||
        github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -150,10 +151,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           EXISTING: ${{ steps.find.outputs.issue_number }}
         run: |
           set -euo pipefail
+          # A job that hits timeout-minutes (360) can be reported as cancelled.
+          # Ignore cancellations that did not run up to that limit.
+          if [[ "${CONCLUSION}" == "cancelled" ]]; then
+            hung=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" --jq '[.jobs[] | select(.conclusion == "timed_out" or (.conclusion == "cancelled" and .started_at != null and .completed_at != null and ((.completed_at | fromdate) - (.started_at | fromdate)) >= 21000))] | length')
+            if [[ "${hung}" == "0" ]]; then
+              echo "Run was cancelled before its time limit; nothing to alert."
+              exit 0
+            fi
+          fi
           state=""
           if [[ -n "${EXISTING}" ]]; then
             state=$(gh issue view "${EXISTING}" --json state --jq .state)

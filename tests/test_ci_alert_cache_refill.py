@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -26,7 +30,78 @@ class CacheRefillAlertTests(unittest.TestCase):
         self.assertIn("workflow_run.head_branch == 'main'", condition)
         self.assertIn("workflow_run.conclusion == 'failure'", condition)
         self.assertIn("workflow_run.conclusion == 'timed_out'", condition)
+        self.assertIn("workflow_run.conclusion == 'cancelled'", condition)
         self.assertIn("workflow_run.conclusion == 'success'", condition)
+
+    def test_cancelled_runs_only_alert_when_near_timeout(self):
+        alert = load("ci-alert.yml")
+        step = alert["jobs"]["cache-refill-alert"]["steps"][1]
+        self.assertEqual(
+            step["env"]["RUN_ID"], "${{ github.event.workflow_run.id }}"
+        )
+        run_script = step["run"]
+        match = re.search(r"--jq '([^']+)'", run_script)
+        self.assertIsNotNone(match, "expected jq filter for cancelled runs")
+        jq_filter = match.group(1)
+
+        jq_bin = shutil.which("jq")
+        if jq_bin is None:
+            self.skipTest("jq not installed")
+
+        def run_jq(jobs):
+            proc = subprocess.run(
+                [jq_bin, "-r", jq_filter],
+                input=json.dumps({"jobs": jobs}),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        # Cancelled after 360 minutes (hits timeout-minutes): should alert.
+        self.assertEqual(
+            run_jq([
+                {
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-29T05:29:00Z",
+                    "completed_at": "2026-12-29T11:29:00Z",
+                }
+            ]),
+            "1",
+        )
+        # Job explicitly marked timed_out inside a cancelled run: should alert.
+        self.assertEqual(
+            run_jq([
+                {
+                    "conclusion": "timed_out",
+                    "started_at": "2026-12-29T05:29:00Z",
+                    "completed_at": "2026-12-29T05:30:00Z",
+                }
+            ]),
+            "1",
+        )
+        # Cancelled early (e.g. concurrency replacement after 10 minutes): no alert.
+        self.assertEqual(
+            run_jq([
+                {
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-29T05:29:00Z",
+                    "completed_at": "2026-12-29T05:39:00Z",
+                }
+            ]),
+            "0",
+        )
+        # Queued job cancelled before starting (null timestamps): no alert.
+        self.assertEqual(
+            run_jq([
+                {
+                    "conclusion": "cancelled",
+                    "started_at": None,
+                    "completed_at": None,
+                }
+            ]),
+            "0",
+        )
 
     def test_publish_alert_ignores_refill_runs(self):
         alert = load("ci-alert.yml")
